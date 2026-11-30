@@ -3,8 +3,8 @@
 import { Platform } from 'react-native';
 
 // 🚀 Vercel Live Backend URL
-export const API_BASE_URL = 'https://help-ticket-backend.vercel.app/api';
-// export const API_BASE_URL = 'http://localhost:8000/api';
+// export const API_BASE_URL = 'https://help-ticket-backend.vercel.app/api';
+export const API_BASE_URL = 'http://localhost:8000/api';
 
 // In-Memory cache for dropdowns to prevent multiple network requests
 let cachedDropdowns: any = null;

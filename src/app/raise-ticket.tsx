@@ -247,7 +247,11 @@ export default function RaiseTicketScreen({ onClose }: { onClose?: (refresh?: bo
         );
       } else {
         submitLock.current = false;
-        showCustomAlert('Error', res?.message || 'Failed to submit ticket', 'error');
+        showCustomAlert(
+          res?.code === 'SHEET_ROWS_FULL' ? 'Sheet Full' : 'Error',
+          res?.message || 'Failed to submit ticket',
+          'error'
+        );
       }
     } catch (e) {
       submitLock.current = false;
