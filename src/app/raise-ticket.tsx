@@ -17,10 +17,11 @@ import { Ionicons } from '@expo/vector-icons';
 import DateTimePicker from '@react-native-community/datetimepicker';
 import * as DocumentPicker from 'expo-document-picker'; // ✅ ImagePicker ki jagah ye
 import { Theme } from '../constants/theme';
+import { prepareFile, PreparedFile, MAX_UPLOAD_BASE64, MAX_UPLOAD_MB, ALLOWED_EXTENSIONS, formatMB } from '../utils/fileCompress';
 import { api } from '../services/api';
 import { useTickets } from '../context/TicketContext';
 
-type AttachedFile = { uri: string; data: string; type: string; name: string };
+type AttachedFile = PreparedFile;
 const MAX_FILES = 3;
 
 export default function RaiseTicketScreen({ onClose }: { onClose?: (refresh?: boolean) => void }) {
@@ -39,6 +40,7 @@ export default function RaiseTicketScreen({ onClose }: { onClose?: (refresh?: bo
   const [showDatePicker, setShowDatePicker] = useState(false);
 
   const [submitting, setSubmitting] = useState(false);
+  const [processingFiles, setProcessingFiles] = useState(false);
   const submitLock = useRef(false);
 
   const [modalVisible, setModalVisible] = useState(false);
@@ -134,15 +136,9 @@ export default function RaiseTicketScreen({ onClose }: { onClose?: (refresh?: bo
     }
 
     try {
+      // '*/*' isliye ki Android par DWG/DXF ka type pehchana nahi jaata; extension se check karte hain
       const result = await DocumentPicker.getDocumentAsync({
-        type: [
-          'image/*',
-          'application/pdf',
-          'text/csv',
-          'text/comma-separated-values',
-          'application/vnd.ms-excel',
-          'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', // .xlsx
-        ],
+        type: '*/*',
         multiple: true,
         copyToCacheDirectory: true,
       });
@@ -153,36 +149,54 @@ export default function RaiseTicketScreen({ onClose }: { onClose?: (refresh?: bo
       const remaining = MAX_FILES - files.length;
       const selected = assets.slice(0, remaining);
 
+      setProcessingFiles(true);
       const newFiles: AttachedFile[] = [];
+      const problems: string[] = [];
+      const notAllowed: string[] = [];
+      let usedBase64 = files.reduce((sum, f) => sum + f.data.length, 0);
 
       for (let i = 0; i < selected.length; i++) {
-        const asset = selected[i];
-        // File ko base64 me convert karna
-        const response = await fetch(asset.uri);
-        const blob = await response.blob();
-        const base64 = await new Promise<string>((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onloadend = () => {
-            const res = reader.result as string;
-            // data:application/pdf;base64,.... se sirf base64 part nikaalo
-            resolve(res.includes(',') ? res.split(',')[1] : res);
-          };
-          reader.onerror = reject;
-          reader.readAsDataURL(blob);
-        });
-
-        newFiles.push({
-          uri: asset.uri,
-          data: base64,
-          type: asset.mimeType || 'application/octet-stream',
-          name: asset.name || `file_${Date.now()}_${i}`,
-        });
+        const r = await prepareFile(selected[i], MAX_UPLOAD_BASE64 - usedBase64, `file_${Date.now()}_${i}`);
+        if (r.ok) {
+          newFiles.push(r.file);
+          usedBase64 += r.file.data.length;
+        } else if (r.reason === 'not_allowed') {
+          notAllowed.push(`• ${r.name}`);
+        } else if (r.reason === 'too_big') {
+          const reduced = r.reducedBytes < r.originalBytes ? ` → reduce karne ke baad: ${formatMB(r.reducedBytes)}` : '';
+          problems.push(`• "${r.name}": ${formatMB(r.originalBytes)}${reduced}`);
+        } else {
+          problems.push(`• "${r.name}": file padh nahi paye.`);
+        }
       }
 
       setFiles((prev) => [...prev, ...newFiles].slice(0, MAX_FILES));
+
+      if (notAllowed.length && !problems.length) {
+        showCustomAlert(
+          'File Type Allowed Nahi',
+          `Yeh file(s) upload nahi ho sakti:\n\n${notAllowed.join('\n')}\n\nAllowed: ${ALLOWED_EXTENSIONS.join(', ')}`,
+          'error'
+        );
+      }
+
+      if (problems.length) {
+        const used = files.length + newFiles.length > 0
+          ? `\n\nAbhi tak lagi files: ${formatMB(Math.floor((usedBase64 * 3) / 4))}`
+          : '';
+        showCustomAlert(
+          'File Size Badi Hai',
+          `Yeh file(s) reduce karne ke baad bhi upload limit se badi hain:\n\n${problems.join('\n')}\n\n` +
+          `Maximum ${MAX_UPLOAD_MB} MB (sabhi files milakar) upload ho sakti hai.${used}\n\n` +
+          `Kripya chhoti file chunein ya file ko Drive par daal kar link Issue mein likh dein.`,
+          'error'
+        );
+      }
     } catch (err) {
       console.log('Document pick error:', err);
       showCustomAlert('Error', 'Could not pick file. Please try again.', 'error');
+    } finally {
+      setProcessingFiles(false);
     }
   };
 
@@ -194,6 +208,7 @@ export default function RaiseTicketScreen({ onClose }: { onClose?: (refresh?: bo
     const n = (name || '').toLowerCase();
     if (t.includes('pdf') || n.endsWith('.pdf')) return 'document-text';
     if (t.includes('csv') || n.endsWith('.csv') || t.includes('excel') || n.endsWith('.xlsx') || n.endsWith('.xls')) return 'grid';
+    if (n.endsWith('.dwg') || n.endsWith('.dxf')) return 'construct';
     if (t.includes('image')) return 'image';
     return 'document-attach';
   };
@@ -232,8 +247,19 @@ export default function RaiseTicketScreen({ onClose }: { onClose?: (refresh?: bo
       date: desiredDateStr,
       issue: issue.trim(),
       raisedBy: user?.name || '',
-      files: files.map((f) => ({ data: f.data, type: f.type, name: f.name })),
+      files: files.map((f) => ({ data: f.data, type: f.type, name: f.name, encoding: f.encoding })),
     };
+
+    const totalBase64 = files.reduce((sum, f) => sum + f.data.length, 0);
+    if (totalBase64 > MAX_UPLOAD_BASE64) {
+      submitLock.current = false;
+      setSubmitting(false);
+      return showCustomAlert(
+        'File Size Badi Hai',
+        `Sabhi files milakar ${formatMB(Math.floor((totalBase64 * 3) / 4))} hain. Maximum ${MAX_UPLOAD_MB} MB allowed hai. Kripya koi file hatayein.`,
+        'error'
+      );
+    }
 
     try {
       const res = await api.createTicket(payload);
@@ -397,7 +423,9 @@ export default function RaiseTicketScreen({ onClose }: { onClose?: (refresh?: bo
             {/* ✅ UPDATED ATTACH SECTION */}
             <View style={styles.formGroup}>
               <Text style={styles.label}>ATTACH FILES (OPTIONAL, MAX {MAX_FILES})</Text>
-              <Text style={styles.hintText}>Images, PDF, CSV supported</Text>
+              <Text style={styles.hintText}>
+                Images, PDF, CSV, Excel, AutoCAD (DWG/DXF) supported • Max {MAX_UPLOAD_MB} MB total (badi file apne aap chhoti ki jati hai)
+              </Text>
               <View style={styles.filesRow}>
                 {files.map((f, i) => (
                   <View key={i} style={styles.thumbWrap}>
@@ -415,15 +443,30 @@ export default function RaiseTicketScreen({ onClose }: { onClose?: (refresh?: bo
                         </Text>
                       </View>
                     )}
+                    <Text style={styles.sizeBadge} numberOfLines={1}>{formatMB(f.finalBytes)}</Text>
                     <TouchableOpacity style={styles.thumbRemove} onPress={() => removeFile(i)}>
                       <Ionicons name="close-circle" size={20} color="#EF4444" />
                     </TouchableOpacity>
                   </View>
                 ))}
                 {files.length < MAX_FILES && (
-                  <TouchableOpacity style={styles.addImgBtn} onPress={pickFiles} activeOpacity={0.7}>
-                    <Ionicons name="attach" size={24} color={Theme.colors.primary} />
-                    <Text style={styles.addImgText}>Add</Text>
+                  <TouchableOpacity
+                    style={styles.addImgBtn}
+                    onPress={pickFiles}
+                    activeOpacity={0.7}
+                    disabled={processingFiles}
+                  >
+                    {processingFiles ? (
+                      <>
+                        <ActivityIndicator color={Theme.colors.primary} />
+                        <Text style={[styles.addImgText, { fontSize: 9 }]}>Reducing...</Text>
+                      </>
+                    ) : (
+                      <>
+                        <Ionicons name="attach" size={24} color={Theme.colors.primary} />
+                        <Text style={styles.addImgText}>Add</Text>
+                      </>
+                    )}
                   </TouchableOpacity>
                 )}
               </View>
@@ -432,7 +475,7 @@ export default function RaiseTicketScreen({ onClose }: { onClose?: (refresh?: bo
             <TouchableOpacity
               style={[styles.submitBtn, submitting ? styles.btnDisabled : null]}
               onPress={handleSubmit}
-              disabled={submitting}
+              disabled={submitting || processingFiles}
               activeOpacity={0.8}
             >
               {submitting ? (
@@ -567,6 +610,10 @@ const styles = StyleSheet.create({
     backgroundColor: '#F1F5F9', alignItems: 'center', justifyContent: 'center', padding: 6,
   },
   docName: { fontSize: 8, color: Theme.colors.textMuted, textAlign: 'center', marginTop: 4 },
+  sizeBadge: {
+    position: 'absolute', bottom: 4, left: 4, right: 4, textAlign: 'center', fontSize: 9, fontWeight: '700',
+    color: '#FFFFFF', backgroundColor: 'rgba(0,0,0,0.55)', borderRadius: 6, paddingVertical: 1, overflow: 'hidden',
+  },
   thumbRemove: { position: 'absolute', top: -8, right: -8, backgroundColor: '#FFFFFF', borderRadius: 10 },
   addImgBtn: {
     width: 80, height: 80, borderRadius: 10, borderWidth: 1, borderStyle: 'dashed',

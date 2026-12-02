@@ -86,6 +86,11 @@ export const api = {
         body: JSON.stringify(ticketData),
       });
 
+      // Vercel badi request ko 413 deta hai (JSON nahi), uska saaf message
+      if (response.status === 413) {
+        return { success: false, code: 'FILE_TOO_LARGE', message: 'Files ka size bahut bada hai. Kripya chhoti file lagayein (max ~3 MB sabhi files milakar).' };
+      }
+
       const data = await response.json();
       return data;
     } catch (error: any) {

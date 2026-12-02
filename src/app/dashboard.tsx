@@ -687,7 +687,7 @@
 
 
 
-import React, { useCallback, useRef, useState } from 'react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import {
   View, Text, StyleSheet, TouchableOpacity, ActivityIndicator, SafeAreaView,
   Platform, TextInput, ScrollView, useWindowDimensions, Modal, Image, Linking
@@ -777,6 +777,79 @@ function parseImageUrls(raw: any): string[] {
 }
 
 // ========================================================
+// ✅ SEARCH + FILTER HELPERS
+// ========================================================
+const norm = (s: any) => String(s ?? '').toLowerCase();
+const compact = (s: any) => norm(s).replace(/[^a-z0-9]/g, '');
+
+// Search in sab fields mein hota hai: ID, issue, naam (raiser/PC/solver), location, priority, status, remark, dates
+const SEARCH_FIELDS = [
+  'ticketId', 'issue', 'location', 'raiser', 'pc', 'solver', 'priority',
+  'status1', 'status2', 'status3', 'status4', 'remark1', 'remark2', 'remark3',
+  'timestamp', 'desiredDate', 'plannedDate', 'reviseDate',
+];
+
+function matchesSearch(t: any, query: string) {
+  const words = norm(query).trim().split(/\s+/).filter(Boolean);
+  if (!words.length) return true;
+  const hay = SEARCH_FIELDS.map((f) => norm(t[f])).join(' | ');
+  const hayCompact = compact(hay);
+  // Har shabd kahin na kahin milna chahiye. "045" -> "Help_11/26_045", "mohan pandey" -> naam, "11/26" -> ID/date
+  return words.every((w) => hay.includes(w) || (compact(w) !== '' && hayCompact.includes(compact(w))));
+}
+
+type StageKey = 'pending' | 'progress' | 'revision' | 'solved' | 'verified' | 'overdue';
+const STAGE_OPTIONS: { value: StageKey; label: string }[] = [
+  { value: 'pending', label: 'Accept Pending' },
+  { value: 'progress', label: 'In Progress' },
+  { value: 'revision', label: 'Revision' },
+  { value: 'solved', label: 'Solved (Verify Pending)' },
+  { value: 'verified', label: 'Verified (Close Pending)' },
+  { value: 'overdue', label: 'Overdue' },
+];
+
+function getStage(t: any): Exclude<StageKey, 'overdue'> {
+  const s1 = clean(t.status1), s2 = clean(t.status2), s3 = clean(t.status3);
+  if (s3 === 'verified') return 'verified';
+  if (s2 === 'solved') return 'solved';
+  if (s1 !== 'done') return 'pending';
+  if (s2.includes('revision')) return 'revision';
+  return 'progress';
+}
+
+type TicketFilters = { priority: string; stage: string; location: string; raiser: string; pc: string; solver: string };
+const EMPTY_FILTERS: TicketFilters = { priority: '', stage: '', location: '', raiser: '', pc: '', solver: '' };
+
+function FilterChipRow({ label, options, value, onChange }: {
+  label: string;
+  options: { value: string; label: string }[];
+  value: string;
+  onChange: (v: string) => void;
+}) {
+  if (!options.length) return null;
+  return (
+    <View style={styles.filterSection}>
+      <Text style={styles.filterLabel}>{label}</Text>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+        {[{ value: '', label: 'All' }, ...options].map((o) => {
+          const active = value === o.value;
+          return (
+            <TouchableOpacity
+              key={o.value || '__all'}
+              style={[styles.filterChip, active && styles.filterChipActive]}
+              onPress={() => onChange(o.value)}
+              activeOpacity={0.7}
+            >
+              <Text style={[styles.filterChipText, active && styles.filterChipTextActive]} numberOfLines={1}>{o.label}</Text>
+            </TouchableOpacity>
+          );
+        })}
+      </ScrollView>
+    </View>
+  );
+}
+
+// ========================================================
 
 function DateField({ value, onChange, minToday }: { value: Date | null; onChange: (d: Date | null) => void; minToday?: boolean }) {
   const [show, setShow] = useState(false);
@@ -855,9 +928,36 @@ export default function DashboardScreen() {
 
   const handleLogout = async () => { clearCache(); await AsyncStorage.removeItem('fms_user'); router.replace('/login'); };
 
-  const filteredTickets = tickets.filter(
-    (t) => String(t.ticketId).toLowerCase().includes(searchQuery.toLowerCase()) || String(t.issue).toLowerCase().includes(searchQuery.toLowerCase())
-  );
+  const [filters, setFilters] = useState<TicketFilters>(EMPTY_FILTERS);
+  const [showFilters, setShowFilters] = useState(false);
+  const activeFilterCount = Object.values(filters).filter(Boolean).length;
+  const setFilterValue = (key: keyof TicketFilters) => (v: string) => setFilters((p) => ({ ...p, [key]: v }));
+
+  // Filter ke options abhi ke tickets se hi bante hain
+  const filterOptions = useMemo(() => {
+    const uniq = (key: string) =>
+      Array.from(new Set(tickets.map((t: any) => String(t[key] || '').trim()).filter(Boolean)))
+        .sort((a, b) => a.localeCompare(b))
+        .map((v) => ({ value: v, label: v }));
+    return { location: uniq('location'), raiser: uniq('raiser'), pc: uniq('pc'), solver: uniq('solver') };
+  }, [tickets]);
+
+  const filteredTickets = tickets.filter((t: any) => {
+    if (!matchesSearch(t, searchQuery)) return false;
+    if (filters.priority && clean(t.priority || 'Low') !== clean(filters.priority)) return false;
+    if (filters.location && clean(t.location) !== clean(filters.location)) return false;
+    if (filters.raiser && clean(t.raiser) !== clean(filters.raiser)) return false;
+    if (filters.pc && clean(t.pc) !== clean(filters.pc)) return false;
+    if (filters.solver && clean(t.solver) !== clean(filters.solver)) return false;
+    if (filters.stage) {
+      if (filters.stage === 'overdue') {
+        const tl = getTimeLeft(t.plannedDate, t.desiredDate, t.reviseDate);
+        if (!tl || !tl.overdue) return false;
+      } else if (getStage(t) !== filters.stage) return false;
+    }
+    return true;
+  });
+  const isFiltering = !!searchQuery.trim() || activeFilterCount > 0;
 
   const getActions = (t: any): ActionKind[] => {
     if (!user) return [];
@@ -1115,17 +1215,68 @@ export default function DashboardScreen() {
             ))}
           </ScrollView>
 
-          <View style={styles.searchContainer}>
-            <Ionicons name="search" size={18} color={Theme.colors.textMuted} style={styles.searchIcon} />
-            <TextInput style={styles.searchInput} placeholder="Search by ID or Issue..." placeholderTextColor={Theme.colors.textMuted} value={searchQuery} onChangeText={setSearchQuery} />
+          <View style={styles.searchRow}>
+            <View style={[styles.searchContainer, { flex: 1, marginBottom: 0 }]}>
+              <Ionicons name="search" size={18} color={Theme.colors.textMuted} style={styles.searchIcon} />
+              <TextInput
+                style={styles.searchInput}
+                placeholder="Search: ID, naam, issue, location..."
+                placeholderTextColor={Theme.colors.textMuted}
+                value={searchQuery}
+                onChangeText={setSearchQuery}
+                autoCorrect={false}
+                autoCapitalize="none"
+              />
+              {searchQuery.length > 0 && (
+                <TouchableOpacity onPress={() => setSearchQuery('')} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
+                  <Ionicons name="close-circle" size={18} color={Theme.colors.textMuted} />
+                </TouchableOpacity>
+              )}
+            </View>
+            <TouchableOpacity
+              style={[styles.filterBtn, (showFilters || activeFilterCount > 0) && styles.filterBtnActive]}
+              onPress={() => setShowFilters((s) => !s)}
+              activeOpacity={0.7}
+            >
+              <Ionicons name="options-outline" size={20} color={(showFilters || activeFilterCount > 0) ? '#FFFFFF' : Theme.colors.primary} />
+              <Text style={[styles.filterBtnText, (showFilters || activeFilterCount > 0) && { color: '#FFFFFF' }]}>Filter</Text>
+              {activeFilterCount > 0 && (
+                <View style={styles.filterBadge}><Text style={styles.filterBadgeText}>{activeFilterCount}</Text></View>
+              )}
+            </TouchableOpacity>
           </View>
+
+          {showFilters && (
+            <View style={styles.filterPanel}>
+              <FilterChipRow
+                label="PRIORITY"
+                options={[{ value: 'Low', label: 'Low' }, { value: 'Medium', label: 'Medium' }, { value: 'High', label: 'High' }]}
+                value={filters.priority}
+                onChange={setFilterValue('priority')}
+              />
+              <FilterChipRow label="STATUS" options={STAGE_OPTIONS} value={filters.stage} onChange={setFilterValue('stage')} />
+              <FilterChipRow label="LOCATION" options={filterOptions.location} value={filters.location} onChange={setFilterValue('location')} />
+              <FilterChipRow label="RAISED BY" options={filterOptions.raiser} value={filters.raiser} onChange={setFilterValue('raiser')} />
+              <FilterChipRow label="PC" options={filterOptions.pc} value={filters.pc} onChange={setFilterValue('pc')} />
+              <FilterChipRow label="PROBLEM SOLVER" options={filterOptions.solver} value={filters.solver} onChange={setFilterValue('solver')} />
+            </View>
+          )}
+
+          {isFiltering && (
+            <View style={styles.resultRow}>
+              <Text style={styles.resultText}>{filteredTickets.length} / {tickets.length} tickets</Text>
+              <TouchableOpacity onPress={() => { setSearchQuery(''); setFilters(EMPTY_FILTERS); }}>
+                <Text style={styles.clearAllText}>Clear All</Text>
+              </TouchableOpacity>
+            </View>
+          )}
 
           {loading ? (
             <ActivityIndicator size="large" color={Theme.colors.primary} style={{ marginTop: 50 }} />
           ) : filteredTickets.length === 0 ? (
             <View style={styles.emptyState}>
-              <Ionicons name="checkmark-done-circle-outline" size={60} color={Theme.colors.borderDark} />
-              <Text style={styles.emptyText}>No tickets found.</Text>
+              <Ionicons name={isFiltering ? 'search-outline' : 'checkmark-done-circle-outline'} size={60} color={Theme.colors.borderDark} />
+              <Text style={styles.emptyText}>{isFiltering ? 'Is search/filter se koi ticket nahi mila.' : 'No tickets found.'}</Text>
             </View>
           ) : (
             <View style={styles.gridContainer}>
@@ -1257,6 +1408,34 @@ const styles = StyleSheet.create({
   searchContainer: { flexDirection: 'row', alignItems: 'center', backgroundColor: Theme.colors.surface, borderWidth: 1, borderColor: Theme.colors.border, borderRadius: 12, height: 48, marginBottom: 20, paddingHorizontal: 14 },
   searchIcon: { marginRight: 10 },
   searchInput: { flex: 1, fontSize: 15, color: Theme.colors.text, ...(Platform.OS === 'web' ? { outlineStyle: 'none' } : {}) } as any,
+  searchRow: { flexDirection: 'row', alignItems: 'center', marginBottom: 12 },
+  filterBtn: {
+    flexDirection: 'row', alignItems: 'center', height: 48, paddingHorizontal: 14, marginLeft: 10, borderRadius: 12,
+    borderWidth: 1, borderColor: Theme.colors.primary, backgroundColor: Theme.colors.surface,
+  },
+  filterBtnActive: { backgroundColor: Theme.colors.primary },
+  filterBtnText: { marginLeft: 6, fontSize: 14, fontWeight: '700', color: Theme.colors.primary },
+  filterBadge: {
+    marginLeft: 6, minWidth: 18, height: 18, borderRadius: 9, backgroundColor: '#EF4444',
+    alignItems: 'center', justifyContent: 'center', paddingHorizontal: 4,
+  },
+  filterBadgeText: { color: '#FFFFFF', fontSize: 11, fontWeight: '800' },
+  filterPanel: {
+    backgroundColor: Theme.colors.surface, borderWidth: 1, borderColor: Theme.colors.border, borderRadius: 12,
+    paddingVertical: 10, paddingHorizontal: 12, marginBottom: 12,
+  },
+  filterSection: { marginVertical: 6 },
+  filterLabel: { fontSize: 11, fontWeight: '700', color: Theme.colors.textMuted, letterSpacing: 0.5, marginBottom: 6 },
+  filterChip: {
+    paddingHorizontal: 12, paddingVertical: 7, borderRadius: 16, borderWidth: 1, borderColor: Theme.colors.border,
+    backgroundColor: '#F8FAFC', marginRight: 8,
+  },
+  filterChipActive: { backgroundColor: Theme.colors.primary, borderColor: Theme.colors.primary },
+  filterChipText: { fontSize: 13, fontWeight: '600', color: Theme.colors.text },
+  filterChipTextActive: { color: '#FFFFFF' },
+  resultRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, paddingHorizontal: 2 },
+  resultText: { fontSize: 13, fontWeight: '600', color: Theme.colors.textMuted },
+  clearAllText: { fontSize: 13, fontWeight: '700', color: '#EF4444' },
   gridContainer: { flexDirection: 'row', flexWrap: 'wrap', marginHorizontal: -6 },
   gridItem: { paddingHorizontal: 6 },
   ticketCard: { backgroundColor: '#FFFFFF', borderRadius: 16, marginBottom: 16, padding: 16, borderWidth: 1, borderColor: '#E2E8F0', borderLeftWidth: 4, borderLeftColor: Theme.colors.primary, elevation: 3, shadowColor: '#000', shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.05, shadowRadius: 5 },
