@@ -137,33 +137,26 @@ function getStage(t: any): Exclude<StageKey, 'overdue'> {
   return 'progress';
 }
 
-type DateFieldKey = 'any' | 'timestamp' | 'desiredDate' | 'plannedDate' | 'reviseDate';
-const DATE_FIELD_OPTIONS: { value: DateFieldKey; label: string }[] = [
-  { value: 'any', label: 'Koi bhi date' },
-  { value: 'timestamp', label: 'Raised Date' },
-  { value: 'desiredDate', label: 'Desired Date' },
-  { value: 'plannedDate', label: 'Planned Date' },
-  { value: 'reviseDate', label: 'Revised Date' },
-];
-
 type TicketFilters = {
   priority: string; stage: string; location: string; raiser: string; pc: string; solver: string;
-  date: Date | null; dateField: DateFieldKey;
+  desiredFrom: Date | null; desiredTo: Date | null; plannedFrom: Date | null; plannedTo: Date | null;
 };
 const EMPTY_FILTERS: TicketFilters = {
-  priority: '', stage: '', location: '', raiser: '', pc: '', solver: '', date: null, dateField: 'any',
+  priority: '', stage: '', location: '', raiser: '', pc: '', solver: '',
+  desiredFrom: null, desiredTo: null, plannedFrom: null, plannedTo: null,
 };
 
-const sameDay = (a: Date, b: Date) =>
-  a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
-const fmtDay = (d: Date) => `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}/${d.getFullYear()}`;
+const dayStart = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
 
-function matchesDate(t: any, date: Date, field: DateFieldKey) {
-  const keys: Exclude<DateFieldKey, 'any'>[] = field === 'any' ? ['timestamp', 'desiredDate', 'plannedDate', 'reviseDate'] : [field];
-  return keys.some((k) => {
-    const d = parseAppDate(t[k]);
-    return !!d && sameDay(d, date);
-  });
+// From–To range (dono din shamil). Sirf From diya ho to us din ke baad ke, sirf To diya ho to us din tak ke.
+function inDateRange(value: any, from: Date | null, to: Date | null) {
+  if (!from && !to) return true;
+  const d = parseAppDate(value);
+  if (!d) return false;
+  const day = dayStart(d);
+  if (from && day < dayStart(from)) return false;
+  if (to && day > dayStart(to)) return false;
+  return true;
 }
 
 function FilterChipRow({ label, options, value, onChange }: {
@@ -197,7 +190,38 @@ function FilterChipRow({ label, options, value, onChange }: {
 
 // ========================================================
 
-function DateField({ value, onChange, minToday }: { value: Date | null; onChange: (d: Date | null) => void; minToday?: boolean }) {
+// Desired / Planned date ka From–To filter (screenshot jaisa: do date box ek line mein)
+function DateRangeFilter({ label, from, to, onFrom, onTo }: {
+  label: string;
+  from: Date | null;
+  to: Date | null;
+  onFrom: (d: Date | null) => void;
+  onTo: (d: Date | null) => void;
+}) {
+  return (
+    <View style={styles.dateRangeSection}>
+      <View style={styles.dateRangeHeader}>
+        <Text style={[styles.filterLabel, { marginBottom: 0 }]}>{label}</Text>
+        {(from || to) && (
+          <TouchableOpacity onPress={() => { onFrom(null); onTo(null); }} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+            <Text style={styles.dateRangeClear}>Clear</Text>
+          </TouchableOpacity>
+        )}
+      </View>
+      <View style={styles.dateRangeRow}>
+        <View style={{ flex: 1 }}>
+          <DateField value={from} onChange={onFrom} placeholder="From" />
+        </View>
+        <View style={{ width: 8 }} />
+        <View style={{ flex: 1 }}>
+          <DateField value={to} onChange={onTo} placeholder="To" />
+        </View>
+      </View>
+    </View>
+  );
+}
+
+function DateField({ value, onChange, minToday, placeholder }: { value: Date | null; onChange: (d: Date | null) => void; minToday?: boolean; placeholder?: string }) {
   const [show, setShow] = useState(false);
   const fmt = (d: Date) => `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}/${d.getFullYear()}`;
   const toInput = (d: Date | null) => d ? `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` : '';
@@ -215,7 +239,7 @@ function DateField({ value, onChange, minToday }: { value: Date | null; onChange
     <>
       <TouchableOpacity style={styles.inputBox} onPress={() => setShow(true)} activeOpacity={0.7}>
         <Ionicons name="calendar-outline" size={18} color={Theme.colors.textMuted} style={{ marginRight: 10 }} />
-        <Text style={{ fontSize: 15, fontWeight: value ? '600' : '400', color: value ? Theme.colors.text : Theme.colors.textMuted }}>{value ? fmt(value) : 'Select Date'}</Text>
+        <Text style={{ fontSize: 15, fontWeight: value ? '600' : '400', color: value ? Theme.colors.text : Theme.colors.textMuted }}>{value ? fmt(value) : (placeholder || 'Select Date')}</Text>
       </TouchableOpacity>
       {show && (
         <DateTimePicker value={value || new Date()} mode="date" display={Platform.OS === 'ios' ? 'spinner' : 'default'} minimumDate={minToday ? new Date() : undefined} onChange={(e: any, d?: Date) => { if (Platform.OS === 'android') setShow(false); if (d) onChange(d); }} />
@@ -278,7 +302,10 @@ export default function DashboardScreen() {
   const [showFilters, setShowFilters] = useState(false);
   const activeFilterCount =
     [filters.priority, filters.stage, filters.location, filters.raiser, filters.pc, filters.solver].filter(Boolean).length +
-    (filters.date ? 1 : 0);
+    (filters.desiredFrom || filters.desiredTo ? 1 : 0) +
+    (filters.plannedFrom || filters.plannedTo ? 1 : 0);
+  const setDate = (key: 'desiredFrom' | 'desiredTo' | 'plannedFrom' | 'plannedTo') => (d: Date | null) =>
+    setFilters((p) => ({ ...p, [key]: d }));
   const setFilterValue = (key: 'priority' | 'stage' | 'location' | 'raiser' | 'pc' | 'solver') => (v: string) =>
     setFilters((p) => ({ ...p, [key]: v }));
 
@@ -298,7 +325,8 @@ export default function DashboardScreen() {
     if (filters.raiser && clean(t.raiser) !== clean(filters.raiser)) return false;
     if (filters.pc && clean(t.pc) !== clean(filters.pc)) return false;
     if (filters.solver && clean(t.solver) !== clean(filters.solver)) return false;
-    if (filters.date && !matchesDate(t, filters.date, filters.dateField)) return false;
+    if (!inDateRange(t.desiredDate, filters.desiredFrom, filters.desiredTo)) return false;
+    if (!inDateRange(t.plannedDate, filters.plannedFrom, filters.plannedTo)) return false;
     if (filters.stage) {
       if (filters.stage === 'overdue') {
         const tl = getTimeLeft(t.plannedDate, t.desiredDate, t.reviseDate);
@@ -606,42 +634,21 @@ export default function DashboardScreen() {
               />
               <FilterChipRow label="STATUS" options={STAGE_OPTIONS} value={filters.stage} onChange={setFilterValue('stage')} />
 
-              <View style={styles.filterSection}>
-                <Text style={styles.filterLabel}>DATE</Text>
-                <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-                  <View style={{ flex: 1 }}>
-                    <DateField value={filters.date} onChange={(d) => setFilters((p) => ({ ...p, date: d }))} />
-                  </View>
-                  {filters.date && (
-                    <TouchableOpacity
-                      style={{ marginLeft: 8, padding: 4 }}
-                      onPress={() => setFilters((p) => ({ ...p, date: null }))}
-                      hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-                    >
-                      <Ionicons name="close-circle" size={22} color="#EF4444" />
-                    </TouchableOpacity>
-                  )}
-                </View>
-                <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 8 }}>
-                  {DATE_FIELD_OPTIONS.map((o) => {
-                    const active = filters.dateField === o.value;
-                    return (
-                      <TouchableOpacity
-                        key={o.value}
-                        style={[styles.filterChip, active && styles.filterChipActive]}
-                        onPress={() => setFilters((p) => ({ ...p, dateField: o.value }))}
-                        activeOpacity={0.7}
-                      >
-                        <Text style={[styles.filterChipText, active && styles.filterChipTextActive]} numberOfLines={1}>{o.label}</Text>
-                      </TouchableOpacity>
-                    );
-                  })}
-                </ScrollView>
-                {filters.date && (
-                  <Text style={styles.dateFilterHint}>
-                    {fmtDay(filters.date)} — {DATE_FIELD_OPTIONS.find((o) => o.value === filters.dateField)?.label} wale tickets
-                  </Text>
-                )}
+              <View style={styles.dateRangeWrap}>
+                <DateRangeFilter
+                  label="DESIRED DATE"
+                  from={filters.desiredFrom}
+                  to={filters.desiredTo}
+                  onFrom={setDate('desiredFrom')}
+                  onTo={setDate('desiredTo')}
+                />
+                <DateRangeFilter
+                  label="PLANNED DATE"
+                  from={filters.plannedFrom}
+                  to={filters.plannedTo}
+                  onFrom={setDate('plannedFrom')}
+                  onTo={setDate('plannedTo')}
+                />
               </View>
               <FilterChipRow label="LOCATION" options={filterOptions.location} value={filters.location} onChange={setFilterValue('location')} />
               <FilterChipRow label="RAISED BY" options={filterOptions.raiser} value={filters.raiser} onChange={setFilterValue('raiser')} />
@@ -824,7 +831,11 @@ const styles = StyleSheet.create({
   resultRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, paddingHorizontal: 2 },
   resultText: { fontSize: 13, fontWeight: '600', color: Theme.colors.textMuted },
   clearAllText: { fontSize: 13, fontWeight: '700', color: '#EF4444' },
-  dateFilterHint: { fontSize: 12, color: Theme.colors.textMuted, marginTop: 6, fontWeight: '600' },
+  dateRangeWrap: { flexDirection: 'row', flexWrap: 'wrap', marginHorizontal: -6 },
+  dateRangeSection: { flexGrow: 1, flexBasis: 280, marginHorizontal: 6, marginVertical: 6 },
+  dateRangeHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 },
+  dateRangeRow: { flexDirection: 'row', alignItems: 'center' },
+  dateRangeClear: { fontSize: 12, fontWeight: '700', color: '#EF4444' },
   gridContainer: { flexDirection: 'row', flexWrap: 'wrap', marginHorizontal: -6 },
   gridItem: { paddingHorizontal: 6 },
   ticketCard: { backgroundColor: '#FFFFFF', borderRadius: 16, marginBottom: 16, padding: 16, borderWidth: 1, borderColor: '#E2E8F0', borderLeftWidth: 4, borderLeftColor: Theme.colors.primary, elevation: 3, shadowColor: '#000', shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.05, shadowRadius: 5 },
