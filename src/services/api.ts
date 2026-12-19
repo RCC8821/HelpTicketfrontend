@@ -34,12 +34,14 @@ export const api = {
   },
 
   // 2️⃣ Get Tickets List
-  getTickets: async (userName: string, filterType: string = 'action') => {
+  getTickets: async (userName: string, filterType: string = 'action', opts: { version?: string | null; force?: boolean } = {}) => {
     try {
       console.log(`🔗 Fetching ${filterType} tickets for:`, userName);
 
+      // version: app ke paas jo data hai uska tag. Sheet na badli ho to server sirf { unchanged: true } bhejta hai.
+      const extra = opts.force ? '&force=true' : opts.version ? `&v=${encodeURIComponent(opts.version)}` : '';
       const response = await fetch(
-        `${API_BASE_URL}/tickets?userName=${encodeURIComponent(userName)}&filterType=${filterType}`
+        `${API_BASE_URL}/tickets?userName=${encodeURIComponent(userName)}&filterType=${filterType}${extra}`
       );
       
       const data = await response.json();

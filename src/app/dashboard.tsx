@@ -10,7 +10,7 @@
 import React, { useCallback, useMemo, useRef, useState } from 'react';
 import {
   View, Text, StyleSheet, TouchableOpacity, ActivityIndicator, SafeAreaView,
-  Platform, TextInput, ScrollView, useWindowDimensions, Modal, Image, Linking
+  Platform, TextInput, ScrollView, useWindowDimensions, Modal, Image, Linking, AppState
 } from 'react-native';
 import { router, useFocusEffect } from 'expo-router';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -248,6 +248,8 @@ function DateField({ value, onChange, minToday, placeholder }: { value: Date | n
   );
 }
 
+const AUTO_CHECK_MS = 60 * 1000;
+
 export default function DashboardScreen() {
   const { width } = useWindowDimensions();
   const getColumnWidth = () => { if (width >= 1200) return '25%'; if (width >= 768) return '33.33%'; return '100%'; };
@@ -295,6 +297,15 @@ export default function DashboardScreen() {
   }, [filter, fetchTickets]);
 
   useFocusEffect(useCallback(() => { loadTickets(false); setShowRaiseModal(false); }, [loadTickets]));
+
+  // Screen khuli ho to har 1 minute me halka check; app/tab par wapas aate hi turant check.
+  // Sheet na badli ho to data dobara nahi aata aur screen par loader bhi nahi dikhta.
+  useFocusEffect(useCallback(() => {
+    const isVisible = () => AppState.currentState === 'active' || AppState.currentState == null;
+    const timer = setInterval(() => { if (isVisible()) loadTickets(false); }, AUTO_CHECK_MS);
+    const sub = AppState.addEventListener('change', (state) => { if (state === 'active') loadTickets(false); });
+    return () => { clearInterval(timer); sub?.remove(); };
+  }, [loadTickets]));
 
   const handleLogout = async () => { clearCache(); await AsyncStorage.removeItem('fms_user'); router.replace('/login'); };
 
@@ -580,12 +591,15 @@ export default function DashboardScreen() {
             <View style={[styles.statBox, { borderTopColor: '#3B82F6' }]}><Text style={styles.statNum} numberOfLines={1}>{stats.monthRaised}</Text><Text style={styles.statLabel}>Month Raised</Text></View>
             <View style={[styles.statBox, { borderTopColor: '#10B981' }]}><Text style={styles.statNum} numberOfLines={1}>{stats.weekSolved}</Text><Text style={styles.statLabel}>Week Solved</Text></View>
             <View style={[styles.statBox, { borderTopColor: '#8B5CF6' }]}><Text style={styles.statNum} numberOfLines={1}>{stats.monthSolved}</Text><Text style={styles.statLabel}>Month Solved</Text></View>
-            <View style={[styles.statBox, { borderTopColor: '#EC4899' }]}><Text style={styles.statNum} numberOfLines={1}>{stats.weekTarget ?? stats.weekTarget === 0 ? stats.weekTarget : '-'}</Text><Text style={styles.statLabel}>Week Target</Text></View>
+            {/* Sirf unko dikhega jinka naam Target sheet me hai */}
+            {stats.hasTarget === true && (
+              <View style={[styles.statBox, { borderTopColor: '#EC4899' }]}><Text style={styles.statNum} numberOfLines={1}>{stats.weekTarget ?? '-'}</Text><Text style={styles.statLabel}>Week Target</Text></View>
+            )}
           </View>
 
           <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.segmentScroll} contentContainerStyle={styles.segmentScrollContent}>
             {(['action', 'raised', 'assigned', 'revised'] as const).map((f) => (
-              <TouchableOpacity key={f} style={[styles.segmentTab, filter === f && styles.segmentActive]} onPress={() => { if (f === filter) return; setSearchQuery(''); setFilter(f); if (user?.name) fetchTickets(user.name, f, f === 'revised'); }}>
+              <TouchableOpacity key={f} style={[styles.segmentTab, filter === f && styles.segmentActive]} onPress={() => { if (f === filter) return; setSearchQuery(''); setFilter(f); }}>
                 <Text style={[styles.segmentText, filter === f && styles.segmentTextActive]} numberOfLines={1}>
                   {f === 'action' ? 'My Actions' : f === 'raised' ? 'Raised' : f === 'assigned' ? 'Assigned' : 'Revised'} ({counts[f as keyof typeof counts] || 0})
                 </Text>
